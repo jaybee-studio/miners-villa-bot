@@ -163,7 +163,11 @@ def process_customer(key, sid, p):
         say(sid,'Хүсэлтийг цуцаллаа. Доорх сонголтоос үргэлжлүүлээрэй.',epoch)
         return
     explicit=interaction.explicit_request(text)
-    if explicit in ('human','complaint'):
+    # Existing customers (захиалагч): whatever they write is handed to staff and the bot
+    # pauses. Only a form already in progress (e-mail registration) is left to finish.
+    existing=s['customer']=='existing' and not s['form']
+    if existing or explicit in ('human','complaint'):
+        explicit=explicit if explicit in ('human','complaint') else 'human'
         form={'kind':explicit,'details':text,'fields':{**s.get('profile',{}),**s['form'].get('fields',{})}}
         new_epoch=request_record(sid,form,hashlib.sha256(key.encode()).hexdigest()[:20],True,epoch)
         if new_epoch is not None: say(sid,'Ажилтантай холбогдох хүсэлтийг хадгаллаа. Та асуултаа энд үргэлжлүүлэн бичиж болно.',new_epoch,True)
@@ -286,7 +290,7 @@ def ingest(data):
             if s['customer']=='existing': customer='existing'
             with store.db() as c:
                 inserted=c.execute('INSERT INTO bot_v3.jobs(key,kind,sid,payload) VALUES(%s,%s,%s,%s::jsonb) ON CONFLICT DO NOTHING RETURNING key',
-                   (key,'forward' if s['paused'] else 'customer',sid,json.dumps({'text':text[:4000],'epoch':s['epoch'],'fast':bool(s['paused'] or s['form'] or interaction.explicit_request(text) or interaction.route(text,s.get('profile',{})))},ensure_ascii=False))).fetchone()
+                   (key,'forward' if s['paused'] else 'customer',sid,json.dumps({'text':text[:4000],'epoch':s['epoch'],'fast':bool(s['paused'] or s['form'] or customer=='existing' or interaction.explicit_request(text) or interaction.route(text,s.get('profile',{})))},ensure_ascii=False))).fetchone()
                 if not inserted: continue
                 c.execute('INSERT INTO bot_v3.messages(sid,text,interests,customer) VALUES(%s,%s,%s::jsonb,%s)',(sid,text[:4000],json.dumps(interests),customer))
                 if customer!='unknown': c.execute('UPDATE bot_v3.people SET customer=%s WHERE sid=%s',(customer,sid))
