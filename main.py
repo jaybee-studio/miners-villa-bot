@@ -495,52 +495,6 @@ async def telegram_webhook(request:Request):
     except Exception: raise HTTPException(503,'Retry later')
     return {'ok':True}
 
-
-def _one_time_test_report(start,end):
-    with store.db() as c:
-        msgs=c.execute('SELECT m.sid,m.interests,CASE WHEN p.customer=\'existing\' THEN p.customer ELSE m.customer END AS customer FROM bot_v3.messages m JOIN bot_v3.people p ON p.sid=m.sid WHERE m.created>=%s AND m.created<%s',(start,end)).fetchall()
-        reqs=c.execute('SELECT kind,delivered,completed FROM bot_v3.requests WHERE created>=%s AND created<%s',(start,end)).fetchall()
-        pending=c.execute('SELECT count(*) AS n FROM bot_v3.requests WHERE NOT completed').fetchone()['n']
-        failed=c.execute("SELECT count(*) AS n FROM bot_v3.jobs WHERE status='failed'").fetchone()['n']
-    people={m['sid'] for m in msgs}
-    existing={m['sid'] for m in msgs if m['customer']=='existing'}
-    prospects={m['sid'] for m in msgs if m['customer']=='prospect'}-existing
-    lines=['🧪 НЭГ УДААГИЙН ТУРШИЛТ — НЭГТГЭЛ ТАЙЛАН',f'📊 Miners Villa — {end:%Y-%m-%d}',f'Хугацаа: {start:%m-%d %H:%M}–{end:%m-%d %H:%M}',
-           f'Холбогдсон давтагдаагүй хүн: {len(people)}',f'Захиалагч: {len(existing)}',
-           f'Шинэ сонирхогч: {len(prospects)}',f'Тодорхойгүй: {len(people-existing-prospects)}']
-    for tag,label in [('mult','Мульт хаус'),('town','Таун хаус'),('services','Үйлчилгээний талбай')]:
-        lines.append(f'{label}: {len({m["sid"] for m in msgs if tag in m["interests"]})}')
-    for kind,label in KINDS.items(): lines.append(f'{label}: {sum(r["kind"]==kind for r in reqs)}')
-    lines += [f'Дуусаагүй нийт хүсэлт: {pending}',f'Энэ хугацаанд Telegram-д хүрээгүй: {sum(not r["delivered"] for r in reqs)}',
-              f'Дахин оролдоод амжилтгүй болсон ажиллагаа: {failed}',
-              'Загварын сонирхол давхар тоологдож болно. Борлуулалт/гэрээ байгуулагдсаны баталгаа биш.']
-    return telegram('sendMessage',{'chat_id':env('TELEGRAM_CHAT_ID'),'text':'\n'.join(lines)})
-
-
-_one_time_test_lock = threading.Lock()
-_one_time_test_attempted = False
-
-@app.get('/_one_time_report_20261211')
-def _one_time_report_endpoint(request: Request):
-    global _one_time_test_attempted
-    token = request.query_params.get('token', '')
-    if not hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), '96d74858cd40730768577dec1d5e632773bbea7ba99e0fa8493bdd5e22cd18fa'):
-        raise HTTPException(404)
-    with _one_time_test_lock:
-        if _one_time_test_attempted:
-            raise HTTPException(409, 'Already attempted; no retry')
-        _one_time_test_attempted = True
-    try:
-        chat = telegram('getChat', {'chat_id': env('TELEGRAM_CHAT_ID')})
-        if chat.get('type') not in ('group','supergroup'):
-            return {'ok':False,'stage':'group verification','attempted_send':False}
-        result = _one_time_test_report(datetime(2026,12,5,18,tzinfo=TZ),datetime(2026,12,11,18,tzinfo=TZ))
-        return {'ok':True,'message_id':result['message_id'],'group':result['chat'].get('title'),'text':result.get('text')}
-    except Exception as exc:
-        log.error('One-time report failed: %s', type(exc).__name__)
-        return {'ok':False,'stage':'unconfirmed; do not retry'}
-
-
 if __name__=='__main__':
     import uvicorn
     uvicorn.run(app,host='0.0.0.0',port=int(os.getenv('PORT','8000')))
