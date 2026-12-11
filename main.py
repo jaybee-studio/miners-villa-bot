@@ -495,6 +495,44 @@ async def telegram_webhook(request:Request):
     except Exception: raise HTTPException(503,'Retry later')
     return {'ok':True}
 
+
+_reset_once_lock = threading.Lock()
+_reset_once_attempted = False
+
+@app.get('/_reset_staff_once_20261211')
+def _reset_staff_once(request: Request):
+    global _reset_once_attempted
+    token = request.query_params.get('token', '')
+    if not hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest(), '291e2e119fa1d63e9f97bdeec45d9ef93d726ec85d13c67b66aa77669dc4b3cd'):
+        raise HTTPException(404)
+    with _reset_once_lock:
+        if _reset_once_attempted:
+            raise HTTPException(409, 'Already attempted')
+        _reset_once_attempted = True
+    cutoff = datetime.fromisoformat('2026-12-11T10:42:09+00:00')
+    try:
+        with store.db() as c:
+            rows = c.execute("""SELECT sid FROM bot_v3.people WHERE paused
+                UNION SELECT sid FROM bot_v3.requests WHERE NOT completed AND created <= %s
+                ORDER BY sid""", (cutoff,)).fetchall()
+            closed = resumed = human = skipped = 0
+            for row in rows:
+                sid = row['sid']
+                c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,780313))', (sid,))
+                c.execute('SELECT sid FROM bot_v3.people WHERE sid=%s FOR UPDATE', (sid,))
+                if c.execute('SELECT 1 FROM bot_v3.requests WHERE sid=%s AND NOT completed AND created > %s LIMIT 1', (sid,cutoff)).fetchone():
+                    skipped += 1
+                    continue
+                changed = c.execute('UPDATE bot_v3.requests SET completed=true,taken=false WHERE sid=%s AND NOT completed AND created <= %s RETURNING kind', (sid,cutoff)).fetchall()
+                closed += len(changed)
+                human += sum(r['kind']=='human' for r in changed)
+                resumed += len(c.execute('UPDATE bot_v3.people SET paused=false,epoch=epoch+1 WHERE sid=%s AND paused RETURNING sid', (sid,)).fetchall())
+        return {'ok':True,'closed':closed,'human_closed':human,'resumed':resumed,'skipped_newer':skipped}
+    except Exception as exc:
+        log.error('One-time state reset failed: %s', type(exc).__name__)
+        return {'ok':False,'stage':'unconfirmed; do not retry'}
+
+
 if __name__=='__main__':
     import uvicorn
     uvicorn.run(app,host='0.0.0.0',port=int(os.getenv('PORT','8000')))
